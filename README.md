@@ -87,8 +87,11 @@ https://github.com/Ephemeral-AI-Lab/layerfs/blob/main/docs/install/README.md
 Or follow [the install guide](docs/install/README.md) yourself: macOS, Linux and
 Windows (WSL2).
 
-To skip compiling, [install a prebuilt build](docs/install/prebuilt.md) from this fork's
-[releases](https://github.com/MarkChu-git/layerfs/releases).
+To skip compiling, install [this fork's prebuilt build](docs/install/prebuilt.md):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MarkChu-git/layerfs/main/install.sh | sh
+```
 
 ## Agent skills
 
