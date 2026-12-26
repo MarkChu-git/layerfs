@@ -18,6 +18,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - install.sh
       - tools/linux_bundle.py
   workflow_dispatch:
 
@@ -186,10 +187,11 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq fuse3
           fi
-          tar -xzf "out/$NAME.tar.gz" -C "$RUNNER_TEMP"
-          mkdir "$RUNNER_TEMP/path"
-          ln -s "$RUNNER_TEMP/$NAME/bin/layerfs" "$RUNNER_TEMP/path/layerfs"
-          export PATH="$RUNNER_TEMP/path:$PATH"
+          # installed by install.sh, into a home of its own
+          (cd out && shasum -a 256 "$NAME.tar.gz" > SHA256SUMS)
+          mkdir "$RUNNER_TEMP/home"
+          HOME="$RUNNER_TEMP/home" LAYERFS_INSTALL_URL="file://$PWD/out" sh install.sh
+          export PATH="$RUNNER_TEMP/home/.local/bin:$PATH"
           export LAYERFS_ROOT="$RUNNER_TEMP/root" LAYERFS_CALLER=release_workflow
           cd "$RUNNER_TEMP"
           layerfs --version --json | tee version

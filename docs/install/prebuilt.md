@@ -21,36 +21,19 @@ programs need glibc 2.34 or newer (Ubuntu 22.04, Debian 12).
 
 ## Install or update
 
-The same commands install and update. Unmount your Workspaces and stop your
-machines before an update.
-
 ```bash
-case "$(uname -s)" in Darwin) os=macos ;; *) os=linux ;; esac
-case "$(uname -m)" in arm64|aarch64) arch=aarch64 ;; *) arch=x86_64 ;; esac
-name="layerfs-$os-$arch"
-url=https://github.com/MarkChu-git/layerfs/releases/download/nightly
-
-cd "$(mktemp -d)"
-curl -fLO "$url/$name.tar.gz"
-curl -fLO "$url/SHA256SUMS"
-grep " $name.tar.gz\$" SHA256SUMS > sum
-{ sha256sum -c sum 2>/dev/null || shasum -a 256 -c sum; } && tar -xzf "$name.tar.gz" &&
-  mkdir -p ~/.local/opt ~/.local/bin &&
-  rm -rf ~/.local/opt/layerfs &&
-  mv "$name" ~/.local/opt/layerfs &&
-  ln -sf ~/.local/opt/layerfs/bin/layerfs ~/.local/bin/layerfs
+curl -fsSL https://raw.githubusercontent.com/MarkChu-git/layerfs/main/install.sh | sh
 ```
 
-Keep the folder whole: `layerfs` finds its daemon and its bundle beside itself. A
-link to it, as above, works; a copy of the program alone does not.
+Then open a new terminal and go on with
+[step 5 of the install guide](README.md#5-check-the-install). The same command
+updates; unmount your Workspaces and stop your machines before it.
 
-Then add these to `~/.zshrc` or `~/.bashrc`, and go on with
-[step 5 of the install guide](README.md#5-check-the-install):
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-export LAYERFS_CALLER="user_$USER"
-```
+[`install.sh`](../../install.sh) picks the file for your computer, checks it
+against the release's `SHA256SUMS`, puts it in `~/.local/opt/layerfs` with a link
+in `~/.local/bin`, and once adds `PATH` and `LAYERFS_CALLER` to your shell's
+startup file. It uses no `sudo`. Keep the folder whole: `layerfs` finds its daemon
+and its bundle beside itself.
 
 What is still yours to install: `fuse3` on Linux and WSL2, for host mode
 (`sudo apt-get install -y fuse3`), and Docker for `docker` Sandboxes.
@@ -62,7 +45,10 @@ What is still yours to install: `fuse3` on Linux and WSL2, for host mode
 | `nightly` | the last push to `main`, syncing the fork included; each one replaces it |
 | `v<version>` | a tag of that name: `git tag v2.0.0-mc.1 && git push origin v2.0.0-mc.1`; it stays |
 
-For a tagged release, put its name in place of `nightly` in `url`.
+For a tagged release, name it: `curl … | LAYERFS_VERSION=v2.0.0-mc.1 sh`.
 `layerfs --version --json` names the commit a build was made from. A release is
 tried before it is published (a Store, a project, a host-mode mount and a Commit
 on each platform); the test suites are not run.
+
+To remove it: `~/.local/opt/layerfs`, `~/.local/bin/layerfs` and the `# layerfs`
+lines of your startup file. Your data is apart, in `~/.layerfs`.
