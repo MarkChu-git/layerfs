@@ -87,6 +87,9 @@ https://github.com/Ephemeral-AI-Lab/layerfs/blob/main/docs/install/README.md
 Or follow [the install guide](docs/install/README.md) yourself: macOS, Linux and
 Windows (WSL2).
 
+To skip compiling, [install a prebuilt build](docs/install/prebuilt.md) from this fork's
+[releases](https://github.com/MarkChu-git/layerfs/releases).
+
 ## Agent skills
 
 Two skills teach your coding agent to use LayerFS:

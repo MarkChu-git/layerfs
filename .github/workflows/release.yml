@@ -1,0 +1,258 @@
+# Prebuilt LayerFS: builds the build folder a `layerfs` runs from (`bin/` and
+# the sealed `bundle/linux-<arch>/`, docs/install/README.md steps 2 and 3) for
+# each platform, tries it, and publishes it as a GitHub release, so an install
+# is a download (docs/install/prebuilt.md). It runs no test suite and gates
+# nothing.
+#
+# - a push to `main` replaces the one rolling `nightly` prerelease;
+# - a `v*` tag makes that version's release;
+# - a pull request that changes the packaging builds and tries it, and
+#   publishes nothing. A manual run does the same on another branch, and on
+#   `main` publishes `nightly`.
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/linux_bundle.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time per ref: a publish is never cut short by a later push.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TOOLCHAIN: "1.85.1"
+  BUILD_IMAGE: rust:1.85.1-bookworm
+  SANDBOX_IMAGE: node:24-bookworm
+  # The command, the daemon and the bundle must name one commit: a bundle of
+  # another commit is refused. GITHUB_SHA is the commit checked out.
+  LAYERFS_BUILD_COMMIT: ${{ github.sha }}
+  LAYERFS_BUILD_DIRTY: "false"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The sealed Linux bundle. macOS needs it too (its `docker` machine), and its
+  # runners have no Docker, so it is built once per architecture and shared.
+  bundle:
+    name: bundle linux-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull the images
+        run: |
+          docker pull -q "$BUILD_IMAGE"
+          docker pull -q "$SANDBOX_IMAGE"
+      - name: Build and seal
+        run: |
+          # A step that reaches the tool's time limit goes on where it stopped
+          # when it is run again; any other refusal ends the job.
+          step() {
+            local out
+            for _ in 1 2 3 4 5 6; do
+              if out=$(python3 tools/linux_bundle.py "$@" --timeout 300 2>&1); then
+                echo "$out"
+                return 0
+              fi
+              echo "$out"
+              if [[ "$out" != *"time limit"* ]]; then break; fi
+            done
+            tail -n 60 target/linux-bundle/logs/*/output.log || true
+            return 1
+          }
+          step fetch
+          step runtime
+          for name in daemon worker helper; do
+            step "$name" --profile release --jobs "$(nproc)"
+          done
+          step seal --profile release --dest "$PWD/target/dist"
+      # licenses/SOURCES in the bundle offers these beside each release. Run again
+      # after any refusal, as snapshot.debian.org turns busy: it keeps each file
+      # it already has.
+      - name: Fetch the sources the bundle offers
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            if python3 tools/linux_bundle.py sources --dest "$PWD/target/dist" --timeout 300; then exit 0; fi
+            sleep 30
+          done
+          exit 1
+      - name: Pack
+        run: |
+          mkdir out
+          tar -C target/dist/bundle -cf - "linux-$ARCH" | zstd -T0 -3 -o out/bundle.tar.zst
+          tar -C target/dist/bundle -cf "out/layerfs-bundle-sources-$ARCH.tar" sources
+          ls -lh out
+        env:
+          ARCH: ${{ matrix.arch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-${{ matrix.arch }}
+          path: out/bundle.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asset-sources-${{ matrix.arch }}
+          path: out/layerfs-bundle-sources-*.tar
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  # The host programs, put together with the bundle, packed, unpacked elsewhere
+  # and tried there.
+  package:
+    name: package ${{ matrix.platform }}
+    needs: bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, arch: x86_64, runner: ubuntu-24.04 }
+          - { platform: linux-aarch64, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { platform: macos-aarch64, arch: aarch64, runner: macos-15 }
+          - { platform: macos-x86_64, arch: x86_64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      ARCH: ${{ matrix.arch }}
+      NAME: layerfs-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # In the bundle's build image, for its older glibc, with OpenSSL linked in
+      # as the bundle's programs have it: the command then needs no libssl.
+      - name: Build the command (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          triple="$(echo "$ARCH" | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_GNU_OPENSSL"
+          docker run --rm -v "$PWD:/work" -w /work \
+            -e CARGO_TARGET_DIR=/work/target/host \
+            -e LAYERFS_BUILD_COMMIT -e LAYERFS_BUILD_DIRTY \
+            -e OPENSSL_STATIC=1 \
+            -e "${triple}_LIB_DIR=/usr/lib/$ARCH-linux-gnu" \
+            -e "${triple}_INCLUDE_DIR=/usr/include" \
+            "$BUILD_IMAGE" \
+            cargo "+$TOOLCHAIN" build --locked --release \
+            -p layerfs-cli --bin layerfs --features layerfs-cli/tls
+      - name: Build the command and the daemon (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+          CARGO_TARGET_DIR=target/host cargo "+$TOOLCHAIN" build --locked --release \
+            -p layerfs-cli -p layerfs-daemon --bin layerfs --bin layerfs-daemon \
+            --features layerfs-cli/tls
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle-${{ matrix.arch }}
+          path: in
+      - name: Pack
+        run: |
+          mkdir -p "stage/$NAME/bin" "stage/$NAME/bundle" out
+          cp target/host/release/layerfs "stage/$NAME/bin/"
+          if [ "$RUNNER_OS" = macOS ]; then
+            cp target/host/release/layerfs-daemon "stage/$NAME/bin/"
+          fi
+          cp LICENSE "stage/$NAME/"
+          cp -R skills "stage/$NAME/skills"
+          zstd -dc in/bundle.tar.zst | tar -xf - -C "stage/$NAME/bundle"
+          tar -C stage -czf "out/$NAME.tar.gz" "$NAME"
+          rm -rf stage in
+          ls -lh out
+      - name: Try the packed build
+        run: |
+          if [ "$RUNNER_OS" = Linux ] && ! command -v fusermount3; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq fuse3
+          fi
+          tar -xzf "out/$NAME.tar.gz" -C "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/path"
+          ln -s "$RUNNER_TEMP/$NAME/bin/layerfs" "$RUNNER_TEMP/path/layerfs"
+          export PATH="$RUNNER_TEMP/path:$PATH"
+          export LAYERFS_ROOT="$RUNNER_TEMP/root" LAYERFS_CALLER=release_workflow
+          cd "$RUNNER_TEMP"
+          layerfs --version --json | tee version
+          grep -q "$LAYERFS_BUILD_COMMIT" version
+          mkdir src
+          echo "# api" > src/README.md
+          layerfs home init
+          layerfs store create shop
+          layerfs project init shop/api "$RUNNER_TEMP/src"
+          layerfs branch fork shop/api agent main
+          echo "# Shop API" | layerfs file write shop/api agent /README.md -m "Update the title"
+          # host mode: the bundle's daemon and FUSE on Linux, bin/'s and NFS on macOS
+          layerfs workspace mount shop/api agent --host
+          layerfs workspace exec host:agent 'echo hello > out.txt'
+          layerfs workspace commit host:agent -m "test output"
+          layerfs workspace unmount host:agent
+          layerfs branch publish shop/api agent
+          layerfs file read shop/api main /out.txt | grep hello
+          layerfs home doctor | tee doctor
+          if grep machine.bundle doctor; then exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asset-${{ matrix.platform }}
+          path: out/*.tar.gz
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: asset-*
+          path: assets
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd assets && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          {
+            echo "Prebuilt from ${GITHUB_SHA}. Install:"
+            echo "[docs/install/prebuilt.md]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/install/prebuilt.md)."
+            echo
+            echo "\`layerfs-bundle-sources-*\` are the Debian sources of the bundle's"
+            echo "runtime libraries, for their licences; an install does not need them."
+          } > notes.md
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            kind=()
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then kind=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" assets/* --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes-file notes.md "${kind[@]}"
+          else
+            if gh release view nightly > /dev/null 2>&1; then
+              gh release delete nightly --cleanup-tag --yes
+            fi
+            gh release create nightly assets/* --prerelease --target "$GITHUB_SHA" \
+              --title "nightly (${GITHUB_SHA::10})" --notes-file notes.md
+          fi

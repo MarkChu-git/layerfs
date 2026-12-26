@@ -8,8 +8,9 @@ command as shown, and stop at the first refusal.
 
 LayerFS 2.0 is out as
 [`v2.0.0`](https://github.com/Ephemeral-AI-Lab/layerfs/releases/tag/v2.0.0),
-source only: no prebuilt 2.0 `layerfs` command is published yet, so every install
-builds it.
+source only. This fork publishes ready builds of its own: to install without
+compiling, follow [Install a prebuilt LayerFS](prebuilt.md), then go on with step 5
+here.
 
 ## For coding agents
 
